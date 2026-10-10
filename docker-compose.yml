@@ -1,0 +1,120 @@
+version: '3.8'
+
+services:
+  # -------------------------------------------------------------------------
+  # Relational Database: PostgreSQL (Metadata, Sessions, Research Reports)
+  # -------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: pharmamind-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pharmamind}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pharmamind_pg_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-pharmamind_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pharmamind -d pharmamind_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # -------------------------------------------------------------------------
+  # Biomedical Knowledge Graph: Neo4j (GraphRAG & Cypher Traversals)
+  # -------------------------------------------------------------------------
+  neo4j:
+    image: neo4j:5.18.0-community
+    container_name: pharmamind-neo4j
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-pharmamind_password}
+      NEO4J_PLUGINS: '["apoc", "graph-data-science"]'
+      NEO4J_dbms_security_procedures_unrestricted: "apoc.*,gds.*"
+    ports:
+      - "7474:7474" # HTTP Browser
+      - "7687:7687" # Bolt Protocol
+    volumes:
+      - neo4jdata:/data
+
+  # -------------------------------------------------------------------------
+  # Vector Database: ChromaDB (Dense Vector Embeddings)
+  # -------------------------------------------------------------------------
+  chromadb:
+    image: chromadb/chroma:0.5.0
+    container_name: pharmamind-chromadb
+    restart: unless-stopped
+    ports:
+      - "8001:8000"
+    volumes:
+      - chromadata:/chroma/chroma
+
+  # -------------------------------------------------------------------------
+  # Distributed Cache & Rate Limiter: Redis
+  # -------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: pharmamind-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+
+  # -------------------------------------------------------------------------
+  # Backend Server: FastAPI + LangGraph Multi-Agent Runtime + Tri-RAG
+  # -------------------------------------------------------------------------
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: pharmamind-server
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - DATABASE_URL=postgresql+asyncpg://pharmamind:pharmamind_pg_secret@postgres:5432/pharmamind_db
+      - NEO4J_URI=bolt://neo4j:7687
+      - NEO4J_USER=neo4j
+      - NEO4J_PASSWORD=pharmamind_password
+      - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8000
+      - REDIS_URL=redis://redis:6379/0
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY}
+      - LANGFUSE_HOST=${LANGFUSE_HOST}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j:
+        condition: service_started
+      redis:
+        condition: service_started
+      chromadb:
+        condition: service_started
+
+  # -------------------------------------------------------------------------
+  # Frontend Client: React 19 + TypeScript + Vite + Tailwind UI
+  # -------------------------------------------------------------------------
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: pharmamind-client
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - server
+
+volumes:
+  pgdata:
+  neo4jdata:
+  chromadata:
+  redisdata:
